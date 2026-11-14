@@ -167,7 +167,7 @@ function demanderDestinataires(initiales) {
 // ---------------------------------------------------------------------------
 // Connexion (Supabase Auth)
 // ---------------------------------------------------------------------------
-const VERSION_APPLI = "13 nov. 2026 · Suppression des blocs";
+const VERSION_APPLI = "14 nov. 2026 · Infos protégées";
 const plateforme = await demarrerPlateforme();
 const { sb } = plateforme;
 $("#bandeau-demo").hidden = !plateforme.demo;
@@ -299,17 +299,52 @@ async function jetonAcces() {
 // ---------------------------------------------------------------------------
 let profil = { infos: { validite: 30, acompte: 30, delai_paiement: 30 }, metiers: [] };
 let tarifs = [];
+// Vrai seulement quand les infos de l'entreprise sont réellement arrivées du serveur.
+// Tant que c'est faux, on n'enregistre rien et on n'envoie rien : un écran vide ne doit jamais écraser les vraies infos.
+let profilCharge = false;
 
 async function chargerProfil() {
-  const [ent, tar] = await Promise.all([
-    sb.from("entreprises").select("infos, metiers").maybeSingle(),
-    sb.from("tarifs").select("*").order("corps_etat").order("designation"),
-  ]);
-  if (ent.error || tar.error) throw ent.error || tar.error;
-  if (ent.data) profil = { infos: { ...profil.infos, ...ent.data.infos }, metiers: ent.data.metiers ?? [] };
-  tarifs = tar.data;
-  if (profil.infos.interface) mettreInterface(profil.infos.interface, { enregistrer: false });
+  let derniere;
+  // Au démarrage, la session peut être en train de se renouveler (le serveur refuse alors la 1re demande) : on réessaie.
+  for (let essai = 0; essai < 3; essai++) {
+    if (essai) {
+      await sb.auth.refreshSession().catch(() => {});
+      await new Promise((ok) => setTimeout(ok, 700 * essai));
+    }
+    const [ent, tar] = await Promise.all([
+      sb.from("entreprises").select("infos, metiers").maybeSingle(),
+      sb.from("tarifs").select("*").order("corps_etat").order("designation"),
+    ]);
+    derniere = ent.error || tar.error;
+    if (derniere) continue;
+    if (ent.data) profil = { infos: { ...profil.infos, ...ent.data.infos }, metiers: ent.data.metiers ?? [] };
+    tarifs = tar.data;
+    profilCharge = true;
+    $("#bandeau-profil").hidden = true;
+    if (profil.infos.interface) mettreInterface(profil.infos.interface, { enregistrer: false });
+    return;
+  }
+  $("#bandeau-profil").hidden = false;
+  throw derniere;
 }
+
+// Garde-fou avant tout enregistrement des infos ou tout envoi de document.
+function profilPret() {
+  if (profilCharge) return true;
+  $("#bandeau-profil").hidden = false;
+  erreur("Tes infos d'entreprise ne sont pas chargées : rien n'a été enregistré ni envoyé. Touche « Réessayer » en haut de l'écran.");
+  return false;
+}
+$("#recharger-profil").onclick = async () => {
+  try {
+    await chargerProfil();
+    notifier("Infos rechargées ✓");
+    const vue = [...document.querySelectorAll(".vue")].find((v) => !v.hidden)?.id?.replace("vue-", "");
+    afficherVue(vue && vue !== "parametres" ? vue : "accueil");
+  } catch (err) {
+    erreur("Toujours impossible de charger tes infos. Vérifie ta connexion et réessaie.", err);
+  }
+};
 
 async function demarrerSession() {
   $("#navigation").hidden = false;
@@ -319,7 +354,7 @@ async function demarrerSession() {
   try {
     await chargerProfil();
   } catch (err) {
-    erreur("Impossible de charger tes données. Vérifie ta connexion internet.", err);
+    console.error(err);
   }
   plateforme.horsLigne?.vider();
   conversation = local.lire(`conversation.${utilisateur.id}`, { historique: [], docId: null });
@@ -327,7 +362,8 @@ async function demarrerSession() {
   // Chantier commencé avant la liste des chantiers : on l'enregistre en ligne.
   if (!conversation.id && conversation.historique.length) sauverConversation();
   else afficherTitreChantier();
-  afficherVue(profil.infos.nom ? "accueil" : "parametres");
+  // Infos non chargées : on ne renvoie pas vers les réglages vides (ce n'est pas un nouveau compte).
+  afficherVue(profil.infos.nom || !profilCharge ? "accueil" : "parametres");
   if (profil.infos.nom) setTimeout(() => ouvrirLienNotification(), 0);
   importerPartage().catch((err) => erreur("Le contenu partagé n'a pas pu être importé.", err));
 }
@@ -1190,7 +1226,7 @@ function mettreInterface(i, { enregistrer = true } = {}) {
   local.ecrire("interface", reglagesInterface);
   local.ecrire("couleur-logo", profil.infos.couleur ?? null);
   rendreBarreDuBas();
-  if (!enregistrer || !utilisateur) return;
+  if (!enregistrer || !utilisateur || !profilCharge) return;
   clearTimeout(minuterieInterface);
   minuterieInterface = setTimeout(async () => {
     profil.infos = { ...profil.infos, interface: reglagesInterface };
@@ -3894,6 +3930,7 @@ const chargerScript = (src) =>
 
 // PDF du document (null si la plateforme ne sait pas en fabriquer, ex. version d'essai).
 async function pdfDocument(d) {
+  if (!profilPret()) throw new Error("Infos d'entreprise non chargées : PDF non créé.");
   if (!plateforme.scriptsPdf) return null;
   for (const src of plateforme.scriptsPdf) await chargerScript(src);
   await preparerPolices();
@@ -3956,6 +3993,7 @@ $("#lien-signature").onclick = async () => {
 const titreFichier = (d) => `${nomDoc(d)} ${d.numero || "brouillon"} ${d.contenu.client_nom || ""}`.trim();
 
 $("#imprimer").onclick = async () => {
+  if (!profilPret()) return;
   try {
     await plateforme.exporterPdf({ titre: titreFichier(docCourant), pdf: await pdfDocument(docCourant), document: $("#document") });
   } catch (err) {
@@ -4864,6 +4902,7 @@ async function proposerSuiteNumerotation(docs) {
   zone.innerHTML = `<p>🔢 <strong>Continuer ta numérotation ?</strong> Ta dernière facture importée cette année porte le n° ${n}. Ta prochaine facture Cagot serait la <strong>${esc(apercu)}</strong> (même format, sans trou ni doublon).</p>
     <button type="button" class="btn-principal" id="appliquer-suite">Oui, continuer à ${esc(apercu)}</button>`;
   $("#appliquer-suite").onclick = async () => {
+    if (!profilPret()) return;
     const infos = { ...profil.infos, format_facture: format, ...(prefixe ? { prefixe_facture: prefixe } : {}) };
     const { error } = await sb.from("entreprises").upsert({ user_id: utilisateur.id, infos, metiers: profil.metiers, updated_at: new Date().toISOString() });
     if (error) return erreur("Numérotation non modifiée (connexion ?).", error);
@@ -5216,6 +5255,7 @@ async function afficherHistoriqueEnvois(d) {
 }
 
 $("#partager").onclick = async () => {
+  if (!profilPret()) return;
   const d = docCourant;
   const e = profil.infos;
   const nom = d.type === "facture" ? (d.contenu.avoir ? "l'avoir" : "la facture") : "le devis";
@@ -5271,6 +5311,7 @@ $("#partager").onclick = async () => {
 };
 
 $("#partager-tel").onclick = async () => {
+  if (!profilPret()) return;
   const d = docCourant;
   try {
     const pdf = await pdfDocument(d);
@@ -5787,6 +5828,7 @@ $("#reprendre-numeros").onclick = async () => {
 
 $("#form-entreprise").onsubmit = async (ev) => {
   ev.preventDefault();
+  if (!profilPret()) return;
   const infos = { ...profil.infos }; // garde ce qui n'est pas dans le formulaire (interface…)
   for (const champ of ev.target.elements) {
     if (!champ.name) continue;
