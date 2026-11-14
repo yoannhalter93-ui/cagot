@@ -167,7 +167,7 @@ function demanderDestinataires(initiales) {
 // ---------------------------------------------------------------------------
 // Connexion (Supabase Auth)
 // ---------------------------------------------------------------------------
-const VERSION_APPLI = "14 nov. 2026 · Infos protégées";
+const VERSION_APPLI = "14 nov. 2026 · Envoi vérifié par le serveur";
 const plateforme = await demarrerPlateforme();
 const { sb } = plateforme;
 $("#bandeau-demo").hidden = !plateforme.demo;
@@ -3931,6 +3931,7 @@ const chargerScript = (src) =>
 // PDF du document (null si la plateforme ne sait pas en fabriquer, ex. version d'essai).
 async function pdfDocument(d) {
   if (!profilPret()) throw new Error("Infos d'entreprise non chargées : PDF non créé.");
+  if (!String(profil.infos.nom ?? "").trim()) throw new Error("Renseigne le nom de ton entreprise (Réglages → Coordonnées) : un document ne part jamais sans.");
   if (!plateforme.scriptsPdf) return null;
   for (const src of plateforme.scriptsPdf) await chargerScript(src);
   await preparerPolices();
@@ -5288,7 +5289,7 @@ $("#partager").onclick = async () => {
     bouton.disabled = true;
     bouton.innerHTML = "<span>⏳</span>Envoi…";
     try {
-      const envoi = await plateforme.envoyerEmail({ destinataires, sujet, texte, pdf, titre: titreFichier(d), copie: !!destinataires.copie }, await jetonAcces());
+      const envoi = await plateforme.envoyerEmail({ destinataires, sujet, texte, pdf, titre: titreFichier(d), copie: !!destinataires.copie, entreprise_nom: profil.infos.nom || "" }, await jetonAcces());
       if (envoi) {
         noterEnvoi(d, destinataires, "email");
         notifier(`${d.type === "facture" ? "Facture envoyée" : "Devis envoyé"} à ${destinataires.join(", ")}${envoi.copie ? ` · copie envoyée à ${envoi.copie}` : destinataires.copie ? " (la copie pour toi n'a pas pu partir)" : ""}.`);

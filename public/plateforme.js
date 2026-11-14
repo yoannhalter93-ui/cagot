@@ -105,7 +105,7 @@ export async function demarrerPlateforme() {
       }
       return data;
     },
-    async envoyerEmail({ destinataires, sujet, texte, pdf, titre, copie = false }, jeton) {
+    async envoyerEmail({ destinataires, sujet, texte, pdf, titre, copie = false, entreprise_nom = "" }, jeton) {
       const octets = new Uint8Array(await pdf.arrayBuffer());
       let binaire = "";
       for (let i = 0; i < octets.length; i += 0x8000) binaire += String.fromCharCode(...octets.subarray(i, i + 0x8000));
@@ -117,7 +117,7 @@ export async function demarrerPlateforme() {
           method: "POST",
           signal: ctrl.signal,
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${jeton}`, apikey: config.supabaseKey },
-          body: JSON.stringify({ destinataires: [...destinataires], sujet, texte, pdf: btoa(binaire), nom_fichier: `${nomFichier(titre)}.pdf`, copie }),
+          body: JSON.stringify({ destinataires: [...destinataires], sujet, texte, pdf: btoa(binaire), nom_fichier: `${nomFichier(titre)}.pdf`, copie, entreprise_nom }),
         });
       } catch {
         return false; // réseau lent ou coupé : on passe par le partage du téléphone

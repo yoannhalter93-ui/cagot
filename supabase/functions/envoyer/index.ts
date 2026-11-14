@@ -155,6 +155,14 @@ Deno.serve(async (req) => {
   const adressePerso = boite?.email ?? (emailValide(ent?.infos?.email) ? ent.infos.email : u.user.email);
   const cci = c.copie === true && emailValide(adressePerso) && !destinataires.map((x) => String(x).toLowerCase()).includes(adressePerso.toLowerCase()) ? [adressePerso] : [];
 
+  // Garde-fou : le PDF doit avoir été fabriqué avec les vraies infos de l'entreprise.
+  // Si le téléphone n'a pas réussi à les charger (PDF sans en-tête), on n'envoie rien.
+  const nomEnBase = String(ent?.infos?.nom ?? "").trim();
+  const nomSurPdf = String(c.entreprise_nom ?? "").trim();
+  if (!nomEnBase || nomSurPdf !== nomEnBase) {
+    return json({ erreur: "Envoi bloqué : les infos de ton entreprise n'étaient pas chargées sur ce téléphone (le devis serait parti sans ton nom). Ferme et rouvre Cagot, vérifie que ton nom s'affiche, puis renvoie.", infos_manquantes: true }, 409);
+  }
+
   const { data: autorise, error: erreurLimite } = await supabase.rpc("enregistrer_envoi_email", {
     p_destinataires: destinataires.length + cci.length,
     p_limite_par_jour: LIMITE_PAR_JOUR,
