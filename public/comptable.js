@@ -68,6 +68,47 @@ function modeConnexion(m) {
   $("#vers-inscription").textContent = m === "connexion" ? "Créer un compte" : "J'ai déjà un compte";
   $("#message-connexion").hidden = true;
 }
+// Message de connexion juste : un mot de passe refusé n'est pas un serveur qui ne répond pas.
+function texteErreurConnexion(error, vous = false) {
+  const code = error?.code ?? "";
+  if (code === "email_not_confirmed") return vous ? "Compte pas encore confirmé : cliquez sur le lien reçu par e-mail." : "Compte pas encore confirmé : clique sur le lien reçu par e-mail.";
+  if (error?.status === 400 || code === "invalid_credentials") return "E-mail ou mot de passe incorrect.";
+  return vous
+    ? "Le serveur ne répond pas pour l'instant (ce n'est pas votre mot de passe). Réessayez dans une minute."
+    : "Le serveur Cagot ne répond pas pour l'instant (ce n'est pas ton mot de passe). Réessaie dans une minute.";
+}
+
+// Œil 👁 dans les champs de mot de passe : voir ce qu'on tape, si on le souhaite.
+function oeilMotsDePasse(racine = document) {
+  for (const champ of racine.querySelectorAll('input[type="password"]:not([data-oeil])')) {
+    champ.dataset.oeil = "1";
+    const boite = document.createElement("span");
+    boite.className = "champ-mdp-oeil";
+    champ.replaceWith(boite);
+    boite.append(champ);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "oeil-mdp";
+    b.textContent = "👁";
+    b.setAttribute("aria-label", "Afficher le mot de passe");
+    b.onclick = (ev) => {
+      ev.preventDefault();
+      const montrer = champ.type === "password";
+      champ.type = montrer ? "text" : "password";
+      b.textContent = montrer ? "🙈" : "👁";
+      b.setAttribute("aria-label", montrer ? "Masquer le mot de passe" : "Afficher le mot de passe");
+      champ.focus();
+    };
+    boite.append(b);
+    // Le mot de passe redevient masqué à l'envoi (gestionnaires de mots de passe, écran partagé…).
+    champ.form?.addEventListener("submit", () => {
+      champ.type = "password";
+      b.textContent = "👁";
+    });
+  }
+}
+oeilMotsDePasse();
+
 function messageConnexion(t) {
   $("#message-connexion").textContent = t;
   $("#message-connexion").hidden = false;
@@ -84,7 +125,7 @@ $("#form-connexion").onsubmit = async (e) => {
   try {
     if (mode === "connexion") {
       const { error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) messageConnexion("E-mail ou mot de passe incorrect (ou compte pas encore confirmé).");
+      if (error) messageConnexion(texteErreurConnexion(error, true));
     } else if (mode === "inscription") {
       if (password.length < 10) return messageConnexion("Le mot de passe doit faire au moins 10 caractères.");
       const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: retour } });

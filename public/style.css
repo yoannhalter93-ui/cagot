@@ -1072,3 +1072,8 @@ button.badge-option { border: 0; cursor: pointer; font-family: inherit; }
 .bandeau-profil { background: #fdecea; color: #8a1f17; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
 .bandeau-profil[hidden] { display: none; }
 .bandeau-profil .btn-principal { padding: 8px 14px; border-radius: 10px; }
+
+/* Œil des champs de mot de passe */
+.champ-mdp-oeil { position: relative; display: block; }
+.champ-mdp-oeil input { width: 100%; padding-right: 52px !important; box-sizing: border-box; }
+.oeil-mdp { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; background: none; font-size: 1.25rem; cursor: pointer; line-height: 1; }
