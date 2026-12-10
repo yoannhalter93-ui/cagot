@@ -1077,3 +1077,13 @@ button.badge-option { border: 0; cursor: pointer; font-family: inherit; }
 .champ-mdp-oeil { position: relative; display: block; }
 .champ-mdp-oeil input { width: 100%; padding-right: 52px !important; box-sizing: border-box; }
 .oeil-mdp { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; background: none; font-size: 1.25rem; cursor: pointer; line-height: 1; }
+
+/* Adresse en 4 champs (rue, complément, code postal, ville) */
+.champs-adresse { border: 0; padding: 0; margin: 0 0 4px; min-width: 0; }
+.champs-adresse legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
+.champs-adresse .cp-ville { display: grid; grid-template-columns: 7.5em 1fr; gap: 8px; }
+.champ-adresse { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 1px dashed transparent; border-radius: 6px; padding: 0; cursor: pointer; }
+.champ-adresse:hover, .champ-adresse:focus-visible { border-color: var(--bord); }
+.champ-adresse.petit { display: inline; width: auto; }
+@media print { .champ-adresse { border: 0; } }
+.sans-legende .champs-adresse legend { display: none; }

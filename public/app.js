@@ -2,7 +2,7 @@ import { calculerTotaux, tauxLigne } from "/calcul.js";
 import { CORPS_ETAT, nomCorpsEtat } from "/corps-etat.js";
 import { demarrerPlateforme } from "/plateforme.js";
 import { genererPdf, pdfAttestation, pdfFacturX, preparerPolices } from "/pdf-devis.js";
-import { xmlFacturX } from "/facturx.js";
+import { adresseDecoupee, xmlFacturX } from "/facturx.js";
 import { couleurDominante, nettoyerLogo } from "/logo.js";
 import { NATURES, autoliquidation, estParticulier, mentionsTvaReduite, ventilationTva, formulaireRetractation, horsEtablissement, mentionsClient, texteAcompte } from "/mentions-legales.js";
 import { AFFICHAGES_CASE, BLOCS_ACCUEIL, INTERFACE_DEFAUT, RACCOURCIS, THEMES, appliquerInterface, interfaceValide } from "/interface.js";
@@ -167,7 +167,7 @@ function demanderDestinataires(initiales) {
 // ---------------------------------------------------------------------------
 // Connexion (Supabase Auth)
 // ---------------------------------------------------------------------------
-const VERSION_APPLI = "10 déc. 2026 · Voir le mot de passe";
+const VERSION_APPLI = "10 déc. 2026 · Adresse en 4 champs";
 const plateforme = await demarrerPlateforme();
 const { sb } = plateforme;
 $("#bandeau-demo").hidden = !plateforme.demo;
@@ -3152,6 +3152,56 @@ $("#tri-clients").onchange = (e) => {
 $("#nouveau-client").onclick = () => editerClient(null);
 
 // Fiche client (création / modification) dans une fenêtre.
+// Adresse postale saisie en 4 champs (rue, complément, code postal, ville), rangée en texte sur plusieurs lignes :
+// « 37 allée Chante Grain\n01480 Jassans-Riottier » (lu tel quel par le PDF, la facture électronique, l'agenda…).
+function htmlChampsAdresse() {
+  return `<fieldset class="champs-adresse"><legend>Adresse postale</legend>
+    <label>Rue <input name="adr_rue" maxlength="200" autocomplete="address-line1" placeholder="37 allée Chante Grain"></label>
+    <label>Complément <input name="adr_complement" maxlength="150" autocomplete="address-line2" placeholder="Bât. B, 2e étage (facultatif)"></label>
+    <div class="cp-ville">
+      <label>Code postal <input name="adr_cp" maxlength="5" inputmode="numeric" autocomplete="postal-code" placeholder="01480"></label>
+      <label>Ville <input name="adr_ville" maxlength="100" autocomplete="address-level2" placeholder="Jassans-Riottier"></label>
+    </div></fieldset>`;
+}
+function remplirChampsAdresse(form, texte) {
+  const a = adresseDecoupee(texte);
+  form.elements.adr_rue.value = a.ligne1;
+  form.elements.adr_complement.value = a.ligne2;
+  form.elements.adr_cp.value = a.cp;
+  form.elements.adr_ville.value = a.ville;
+}
+function lireChampsAdresse(form) {
+  const v = (k) => form.elements[k].value.replace(/\s+/g, " ").trim();
+  const cp = v("adr_cp").replace(/\s/g, "");
+  if (cp && !/^\d{5}$/.test(cp)) return null;
+  const ville = v("adr_ville");
+  return [v("adr_rue"), v("adr_complement"), [cp, ville].filter(Boolean).join(" ")].filter(Boolean).join("\n").slice(0, 500);
+}
+function demanderAdresse(texte, titre) {
+  return new Promise((resolve) => {
+    const fond = document.createElement("div");
+    fond.className = "dialogue-fond";
+    fond.innerHTML = `<form class="dialogue fiche-client sans-legende"><h3></h3>${htmlChampsAdresse()}
+      <div class="dialogue-actions"><button type="button" class="annuler">Annuler</button><button class="valider btn-principal">OK</button></div></form>`;
+    fond.querySelector("h3").textContent = titre;
+    const form = fond.querySelector("form");
+    remplirChampsAdresse(form, texte);
+    const fermer = (r) => {
+      fond.remove();
+      resolve(r);
+    };
+    fond.querySelector(".annuler").onclick = () => fermer(null);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const adresse = lireChampsAdresse(form);
+      if (adresse === null) return notifier("Code postal : 5 chiffres (ex. 01480).", "erreur");
+      fermer(adresse);
+    };
+    document.body.appendChild(fond);
+    form.elements.adr_rue.focus();
+  });
+}
+
 function editerClient(client, valeurs = {}) {
   return new Promise((resolve) => {
     const c = { nom: "", telephone: "", email: "", adresse: "", notes: "", ...(client ?? {}), ...valeurs };
@@ -3162,7 +3212,7 @@ function editerClient(client, valeurs = {}) {
       <label>Nom <input name="nom" maxlength="200" required autocomplete="name"></label>
       <label>Téléphone <input name="telephone" type="tel" maxlength="40" autocomplete="tel" inputmode="tel"></label>
       <label>E-mail <input name="email" type="email" maxlength="200" autocomplete="email" inputmode="email"></label>
-      <label>Adresse postale <textarea name="adresse" rows="2" maxlength="500" autocomplete="street-address"></textarea></label>
+      ${htmlChampsAdresse()}
       <label>Notes (code d'accès, étage, préférences…) <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
       <div class="dialogue-actions">
         ${client ? `<button type="button" class="supprimer-client danger-texte">Supprimer</button>` : ""}
@@ -3170,7 +3220,8 @@ function editerClient(client, valeurs = {}) {
         <button type="submit" class="valider btn-principal">Enregistrer</button>
       </div></form>`;
     const form = fond.querySelector("form");
-    for (const k of ["nom", "telephone", "email", "adresse", "notes"]) form.elements[k].value = c[k] ?? "";
+    for (const k of ["nom", "telephone", "email", "notes"]) form.elements[k].value = c[k] ?? "";
+    remplirChampsAdresse(form, c.adresse);
     const fermer = (r) => {
       fond.remove();
       resolve(r);
@@ -3186,7 +3237,10 @@ function editerClient(client, valeurs = {}) {
     });
     form.onsubmit = async (ev) => {
       ev.preventDefault();
-      const fiche = Object.fromEntries(["nom", "telephone", "email", "adresse", "notes"].map((k) => [k, form.elements[k].value.trim()]));
+      const fiche = Object.fromEntries(["nom", "telephone", "email", "notes"].map((k) => [k, form.elements[k].value.trim()]));
+      const adresse = lireChampsAdresse(form);
+      if (adresse === null) return notifier("Code postal : 5 chiffres (ex. 01480).", "erreur");
+      fiche.adresse = adresse;
       if (fiche.email && !emailValide(fiche.email)) return notifier("Adresse e-mail incorrecte.", "erreur");
       if (fiche.telephone && !telValide(fiche.telephone)) return notifier("Numéro de téléphone incorrect.", "erreur");
       const requete = client ? sb.from("clients").update(fiche).eq("id", client.id) : sb.from("clients").insert(fiche);
@@ -3735,12 +3789,24 @@ function rendreDocument() {
       <div class="client">
         <strong>Client</strong><br>
         <div ${editable} data-champ="client_nom">${esc(v.client_nom) || "<em>Nom du client</em>"}</div>
-        <div ${editable} data-champ="client_adresse">${esc(v.client_adresse) || "<em>Adresse du client</em>"}</div>
+        ${
+          verrouille
+            ? `<div>${esc(v.client_adresse).replace(/\n/g, "<br>")}</div>`
+            : `<button type="button" class="champ-adresse" data-adresse="client_adresse">${esc(v.client_adresse).replace(/\n/g, "<br>") || "<em>Adresse du client (rue, code postal, ville)</em>"}</button>`
+        }
         <div ${editable} inputmode="tel" data-champ="client_telephone">${esc(v.client_telephone) || (verrouille ? "" : "<em>Téléphone du client</em>")}</div>
         <div ${editable} inputmode="email" data-champ="client_email" class="champ-email">${esc(v.client_email) || (verrouille ? "" : "<em>E-mail du client</em>")}</div>
         ${pro ? `<div>SIREN : <span ${editable} inputmode="numeric" data-champ="client_siren">${esc(v.client_siren) || (verrouille ? "" : "<em>à compléter</em>")}</span></div>` : ""}
         ${verrouille ? "" : `<button type="button" id="choisir-client" class="lien no-print">👤 Choisir dans mes clients</button>`}
-        ${v.adresse_chantier || !verrouille ? `<small>Adresse du chantier : <span ${editable} data-champ="adresse_chantier">${esc(v.adresse_chantier) || "<em>si différente</em>"}</span></small>` : ""}
+        ${
+          v.adresse_chantier || !verrouille
+            ? `<small>Adresse du chantier : ${
+                verrouille
+                  ? esc(v.adresse_chantier).replace(/\n/g, ", ")
+                  : `<button type="button" class="champ-adresse petit" data-adresse="adresse_chantier">${esc(v.adresse_chantier).replace(/\n/g, ", ") || "<em>si différente</em>"}</button>`
+              }</small>`
+            : ""
+        }
       </div>
     </div>
     <h2 class="doc-titre">${titreDoc}</h2>
@@ -3926,6 +3992,13 @@ function rendreDocument() {
       const n = sec?.lignes?.length ?? 0;
       if (n && !(await demander(`Supprimer le bloc « ${sec.titre || "sans titre"} » et ${n > 1 ? `ses ${n} lignes` : "sa ligne"} ?`, { ok: "Supprimer", danger: true }))) return;
       majDocument((dv) => dv.sections.length > 1 && dv.sections.splice(i, 1));
+    };
+  }
+  for (const b of $("#document").querySelectorAll("[data-adresse]")) {
+    b.onclick = async () => {
+      const cle = b.dataset.adresse;
+      const nouvelle = await demanderAdresse(docCourant.contenu[cle] ?? "", cle === "client_adresse" ? "Adresse du client" : "Adresse du chantier");
+      if (nouvelle !== null) majDocument((dv) => (dv[cle] = nouvelle));
     };
   }
   // Ranger les blocs du devis (ex. « Murs séjour » avant « Murs cage d'escalier »).
