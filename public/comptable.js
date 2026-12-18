@@ -366,11 +366,18 @@ function elementsFacture(f, e) {
   } else mentions.push(...mentionsTvaReduite(v, "facture"));
   if (e.assurance) mentions.push(`Assurance décennale : ${e.assurance}.`);
   if (conditionsDe(e, "facture")) mentions.push(conditionsDe(e, "facture"));
+  const ttc = franchise ? v.total_ht : v.total_ttc;
+  const tauxRetenue = !v.avoir && !v.acompte ? Math.min(5, Math.max(0, Number(v.retenue_garantie?.taux) || 0)) : 0;
+  const retenue = tauxRetenue ? Math.round(ttc * tauxRetenue) / 100 : 0;
+  if (tauxRetenue) mentions.push(`Retenue de garantie de ${nombre(tauxRetenue)} % du montant ${franchise ? "" : "TTC "}des travaux (loi n° 71-584 du 16 juillet 1971), soit ${euros(retenue)}, libérée un an après la réception des travaux, sauf réserves notifiées ou caution bancaire.`);
   return {
     franchise,
     tauxTva,
     tva: franchise ? 0 : v.montant_tva,
-    ttc: franchise ? v.total_ht : v.total_ttc,
+    ttc,
+    tauxRetenue,
+    retenue,
+    net: Math.round((ttc - retenue) * 100) / 100,
     mentions: mentions.filter(Boolean),
     titre: `${v.avoir ? "AVOIR" : v.acompte ? "FACTURE D'ACOMPTE" : v.situation ? `FACTURE DE SITUATION N° ${v.situation.numero}` : "FACTURE"} n° ${f.numero}`,
   };

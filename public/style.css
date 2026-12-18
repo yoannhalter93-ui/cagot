@@ -1087,3 +1087,16 @@ button.badge-option { border: 0; cursor: pointer; font-family: inherit; }
 .champ-adresse.petit { display: inline; width: auto; }
 @media print { .champ-adresse { border: 0; } }
 .sans-legende .champs-adresse legend { display: none; }
+
+/* Relances et retenue de garantie */
+#suivi-paiement:empty { display: none; }
+#suivi-paiement { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.suivi-ligne { margin: 0; }
+.suivi-ligne.alerte { color: var(--rouge); }
+.niveaux-relance { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.niveaux-relance button { flex: 1; padding: 9px 8px; border: 1px solid var(--bord); border-radius: 10px; background: var(--surface); color: var(--texte); font: inherit; font-size: .88rem; cursor: pointer; }
+.niveaux-relance button.choisi { border-color: var(--bleu); background: color-mix(in srgb, var(--bleu) 12%, var(--surface)); font-weight: 700; }
+.dialogue-relance { max-height: 90vh; overflow: auto; }
+.dialogue-relance textarea { width: 100%; font: inherit; }
+.case-retenue { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 4px; font-size: .92rem; cursor: pointer; }
+.case-retenue small { color: var(--gris); }

@@ -177,6 +177,10 @@ export function genererPdf({ d, entreprise: e, elements, euros, nombre, dateFr }
     else totaux.push([`TVA ${nombre(elements.tauxTva)} %`, euros(elements.tva)]);
   }
   totaux.push([elements.franchise ? "Net à payer" : "Total TTC", euros(elements.ttc)]);
+  if (elements.tauxRetenue) {
+    totaux.push([`Retenue de garantie ${nombre(elements.tauxRetenue)} %`, `- ${euros(elements.retenue)}`]);
+    totaux.push(["Net à payer", euros(elements.net)]);
+  }
   pdf.autoTable({
     startY: y,
     margin: { left: L - M - 75, right: M, bottom: basPage },

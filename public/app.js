@@ -167,7 +167,7 @@ function demanderDestinataires(initiales) {
 // ---------------------------------------------------------------------------
 // Connexion (Supabase Auth)
 // ---------------------------------------------------------------------------
-const VERSION_APPLI = "10 déc. 2026 · Adresse en 4 champs";
+const VERSION_APPLI = "17 déc. 2026 · Relances et retenue de garantie";
 const plateforme = await demarrerPlateforme();
 const { sb } = plateforme;
 $("#bandeau-demo").hidden = !plateforme.demo;
@@ -546,11 +546,12 @@ async function afficherAccueil() {
   rendreAccueil();
   proposerNotifications();
   afficherSignaturesRecentes().catch(console.error);
-  const [docs, chantiers, notesRecentes, rdvAccueil] = await Promise.all([
+  const [docs, chantiers, notesRecentes, rdvAccueil, paiementsAccueil] = await Promise.all([
     sb.from("documents").select("id, type, statut, numero, date_document, contenu, devis_id, created_at, updated_at").limit(500),
     sb.from("chantiers").select("id, titre, document_id, note_id, updated_at, created_at").order("updated_at", { ascending: false }).limit(100),
     sb.from("notes").select("*").order("updated_at", { ascending: false }).limit(10),
     sb.from("rendez_vous").select("*").gte("fin", new Date().toISOString()).lt("debut", new Date(Date.now() + 14 * 864e5).toISOString()).order("debut").limit(40),
+    sb.from("paiements").select("document_id, montant").limit(5000),
   ]);
   // Comme la page Chantiers : un devis = un seul chantier (le plus ancien s'il y a eu un doublon).
   const vus = new Set();
@@ -564,7 +565,9 @@ async function afficherAccueil() {
   const brouillonNote = (notesRecentes.data ?? [])
     .map((n) => ({ note: n, ch: tousChantiers.find((c) => c.note_id === n.id && !c.document_id) }))
     .find((x) => x.ch);
-  donneesAccueil = { brouillonNote, docs: docs.data ?? [], chantiers: uniques, erreurChantiers: !!chantiers.error, rdv: (rdvAccueil.data ?? []).map((x) => ({ ...x, debut: new Date(x.debut), fin: new Date(x.fin) })) };
+  const payeParDoc = new Map();
+  for (const p of paiementsAccueil.data ?? []) payeParDoc.set(p.document_id, (payeParDoc.get(p.document_id) ?? 0) + Number(p.montant || 0));
+  donneesAccueil = { brouillonNote, payeParDoc, docs: docs.data ?? [], chantiers: uniques, erreurChantiers: !!chantiers.error, rdv: (rdvAccueil.data ?? []).map((x) => ({ ...x, debut: new Date(x.debut), fin: new Date(x.fin) })) };
   rendreAccueil();
 }
 
@@ -813,7 +816,11 @@ function htmlAFaire(docs, nombre = 4) {
   const taches = [
     ...par["a-encaisser"]
       .filter((d) => joursDepuis(d.date_document) > delai)
-      .map((d) => ({ d, icone: "💶", texte: `Paiement en retard : ${qui(d)}`, detail: `échéance ${dateFr(ajouterJours(d.date_document, delai))}` })),
+      .map((d) => ({ d, icone: "💶", texte: `Paiement en retard : ${qui(d)}`, detail: `échéance ${dateFr(ajouterJours(d.date_document, delai))} · touche pour relancer` })),
+    // Retenue de garantie : à réclamer un an après (réception des travaux).
+    ...docs
+      .filter((d) => d.type === "facture" && d.statut === "payee" && retenueDoc(d) > 0 && joursDepuis(d.date_document) >= 365 && (donneesAccueil.payeParDoc?.get(d.id) ?? 0) < brutDoc(d) - 0.01)
+      .map((d) => ({ d, icone: "🔒", texte: `Récupérer la retenue de garantie : ${qui(d)}`, detail: `facture ${d.numero || ""} · 1 an écoulé`, montant: retenueDoc(d) })),
     ...par.accepte.filter((d) => !factureDe.has(d.id)).map((d) => ({ d, icone: "🧾", texte: `Facturer ${qui(d)}`, detail: "devis accepté" })),
     ...docs.filter((d) => d.type === "facture" && d.statut === "brouillon").map((d) => ({ d, icone: "✅", texte: `Émettre la facture de ${qui(d)}`, detail: "en brouillon" })),
     ...par.envoye
@@ -830,7 +837,7 @@ function htmlAFaire(docs, nombre = 4) {
       .slice(0, nombre)
       .map(
         (t) => `<button type="button" class="carte-chantier tache" data-ouvrir-doc="${esc(t.d.id)}"><span class="icone-chantier">${t.icone}</span>
-        <span><strong>${esc(t.texte)}</strong><small>${esc(t.detail)}</small></span><span class="montant">${euros(montantDoc(t.d))}</span></button>`,
+        <span><strong>${esc(t.texte)}</strong><small>${esc(t.detail)}</small></span><span class="montant">${euros(t.montant ?? montantDoc(t.d))}</span></button>`,
       )
       .join("")}`;
 }
@@ -3337,7 +3344,12 @@ const ilYa = (iso) => {
   const j = joursDepuis(iso);
   return j === 0 ? "aujourd'hui" : j === 1 ? "hier" : `il y a ${j} jours`;
 };
-const montantDoc = (d) => (profil.infos.franchise_tva ? d.contenu.total_ht : d.contenu.total_ttc) || 0;
+// Retenue de garantie (loi n° 71-584) : X % du TTC gardés par le client jusqu'à 1 an après la réception des travaux.
+const tauxRetenue = (v) => Math.min(5, Math.max(0, Number(v?.retenue_garantie?.taux) || 0));
+const brutDoc = (d) => (profil.infos.franchise_tva ? d.contenu.total_ht : d.contenu.total_ttc) || 0;
+const retenueDoc = (d) => (d.type === "facture" && !d.contenu?.avoir && !d.contenu?.acompte ? Math.round(brutDoc(d) * tauxRetenue(d.contenu)) / 100 : 0);
+// Ce que le client doit payer maintenant (net de la retenue de garantie).
+const montantDoc = (d) => Math.round((brutDoc(d) - retenueDoc(d)) * 100) / 100;
 
 const FILTRES_DOCS = [
   { id: "tout", nom: "Tous", test: () => true },
@@ -3633,9 +3645,15 @@ function elementsDocument(d, e = profil.infos) {
   const conditions = conditionsDe(e, d.type);
   if (conditions) mentions.push(conditions);
 
+  const taux = !avoir && !v.acompte ? tauxRetenue(v) : 0;
+  const retenue = taux ? Math.round(ttc * taux) / 100 : 0;
+  if (taux)
+    mentions.push(
+      `Retenue de garantie de ${nombre(taux)} % du montant ${franchise ? "" : "TTC "}des travaux (loi n° 71-584 du 16 juillet 1971)${facture ? `, soit ${euros(retenue)}` : ""}, libérée un an après la réception des travaux, sauf réserves notifiées ou caution bancaire.`,
+    );
   const nom = avoir ? "AVOIR" : v.acompte ? "FACTURE D'ACOMPTE" : v.situation ? `FACTURE DE SITUATION N° ${v.situation.numero}` : "FACTURE";
   const titre = facture ? (d.numero ? `${nom} n° ${d.numero}` : `${nom} (brouillon, non numéroté${avoir ? "" : "e"})`) : `DEVIS n° ${d.numero}`;
-  return { franchise, tauxTva, tva, ttc, mentions: mentions.filter(Boolean), titre };
+  return { franchise, tauxTva, tva, ttc, retenue, tauxRetenue: taux, net: Math.round((ttc - retenue) * 100) / 100, mentions: mentions.filter(Boolean), titre };
 }
 
 function rendreDocument() {
@@ -3653,6 +3671,7 @@ function rendreDocument() {
   $("#emettre").hidden = !(facture && d.statut === "brouillon");
   $("#payee").hidden = !(facture && d.statut === "emise");
   $("#faire-avoir").hidden = !(facture && !v.avoir && d.statut !== "brouillon");
+  $("#relancer").hidden = !(facture && !v.avoir && d.statut === "emise");
   $("#facture-acompte").hidden = !(d.type === "devis" && d.statut === "accepte");
   $("#facture-situation").hidden = !(d.type === "devis" && d.statut === "accepte");
   $("#supprimer").hidden = verrouille;
@@ -3682,7 +3701,8 @@ function rendreDocument() {
     info.innerHTML =
       d.statut === "brouillon"
         ? "Facture en <strong>brouillon</strong> : vérifie-la puis clique « Émettre la facture ». Elle recevra alors son numéro définitif et ne pourra plus être modifiée."
-        : `Facture <strong>${LIBELLES_STATUT[d.statut]}</strong> : elle est verrouillée (obligation légale). Pour corriger, fais un avoir.<br>📄 Le PDF est une <strong>facture électronique Factur-X</strong> (EN 16931), lisible par les logiciels comptables et les plateformes agréées.`;
+        : `Facture <strong>${LIBELLES_STATUT[d.statut]}</strong> : elle est verrouillée (obligation légale). Pour corriger, fais un avoir.<br>📄 Le PDF est une <strong>facture électronique Factur-X</strong> (EN 16931), lisible par les logiciels comptables et les plateformes agréées.<div id="suivi-paiement"></div>`;
+    if (d.statut !== "brouillon" && !v.avoir) afficherSuiviPaiement(d);
   } else {
     // Le statut se lit dans le badge en haut et se change avec le gros bouton (ou ici, pour revenir en arrière)
     info.hidden = false;
@@ -3759,7 +3779,8 @@ function rendreDocument() {
     )
     .join("");
 
-  const { tauxTva, tva, ttc, mentions, titre } = elementsDocument(d, e);
+  const el = elementsDocument(d, e);
+  const { tauxTva, tva, ttc, mentions, titre } = el;
 
   const perso = htmlPersonnalisation(e, d.type, esc);
   const titreDoc = esc(titre);
@@ -3829,7 +3850,18 @@ function rendreDocument() {
               : `<tr><td>TVA <span ${editable} data-champ="taux_tva">${nombre(tauxTva)}</span> %</td><td class="num">${euros(tva)}</td></tr>`
       }
       <tr class="ttc"><td>${franchise ? "Net à payer" : "Total TTC"}</td><td class="num">${euros(ttc)}</td></tr>
+      ${
+        el.tauxRetenue
+          ? `<tr><td>Retenue de garantie ${nombre(el.tauxRetenue)} %</td><td class="num">− ${euros(el.retenue)}</td></tr>
+             <tr class="ttc"><td>${facture ? "Net à payer" : "Net à payer (par facture)"}</td><td class="num">${euros(el.net)}</td></tr>`
+          : ""
+      }
     </table>
+    ${
+      !verrouille && !v.avoir && !v.acompte
+        ? `<label class="case-retenue no-print"><input type="checkbox" id="case-retenue" ${tauxRetenue(v) ? "checked" : ""}> Retenue de garantie de 5 % <small>(souvent demandée par les clients professionnels : 5 % gardés jusqu'à 1 an après la fin du chantier)</small></label>`
+        : ""
+    }
     ${perso.fin}
     <div class="doc-mentions">${
       facture || (verrouille && !v.date_debut)
@@ -3994,6 +4026,8 @@ function rendreDocument() {
       majDocument((dv) => dv.sections.length > 1 && dv.sections.splice(i, 1));
     };
   }
+  const caseRetenue = $("#case-retenue");
+  if (caseRetenue) caseRetenue.onchange = () => majDocument((dv) => (caseRetenue.checked ? (dv.retenue_garantie = { taux: 5 }) : delete dv.retenue_garantie));
   for (const b of $("#document").querySelectorAll("[data-adresse]")) {
     b.onclick = async () => {
       const cle = b.dataset.adresse;
@@ -5337,6 +5371,158 @@ $("#compagnon").onclick = () => {
   afficherAide();
 };
 
+// ---------------------------------------------------------------------------
+// Suivi du paiement d'une facture émise : relances d'impayés et retenue de garantie à récupérer.
+// ---------------------------------------------------------------------------
+const echeanceDe = (d) => ajouterJours(d.date_document, Number(profil.infos.delai_paiement || 30));
+
+async function afficherSuiviPaiement(d) {
+  const [rel, pai] = await Promise.all([
+    sb.from("envois_documents").select("*").eq("document_id", d.id).order("created_at", { ascending: false }).limit(20),
+    sb.from("paiements").select("montant").eq("document_id", d.id),
+  ]);
+  const zone = $("#suivi-paiement");
+  if (!zone || docCourant?.id !== d.id) return;
+  const relances = (rel.data ?? []).filter((x) => x.nature === "relance");
+  const paye = (pai.data ?? []).reduce((t, p) => t + Number(p.montant || 0), 0);
+  const morceaux = [];
+  if (d.statut === "emise") {
+    const retard = Math.floor((Date.now() - new Date(echeanceDe(d))) / 864e5);
+    const derniere = relances[0];
+    morceaux.push(
+      `<p class="suivi-ligne ${retard > 0 ? "alerte" : ""}">${retard > 0 ? `⏰ <b>Échéance dépassée depuis ${retard} jour${retard > 1 ? "s" : ""}</b> (le ${dateFr(echeanceDe(d))}).` : `Échéance le ${dateFr(echeanceDe(d))}.`}${
+        relances.length ? ` ${relances.length} relance${relances.length > 1 ? "s" : ""} envoyée${relances.length > 1 ? "s" : ""}, la dernière le ${dateFr(derniere.created_at)}.` : ""
+      }</p><button type="button" class="btn-principal" id="relancer-info">📨 ${relances.length ? "Relancer à nouveau" : "Relancer le client"}</button>`,
+    );
+  }
+  const retenue = retenueDoc(d);
+  if (retenue > 0 && d.statut === "payee") {
+    const recuperee = paye >= brutDoc(d) - 0.01;
+    const des = ajouterJours(d.date_document, 365);
+    morceaux.push(
+      recuperee
+        ? `<p class="suivi-ligne">🔓 Retenue de garantie de ${euros(retenue)} récupérée.</p>`
+        : `<p class="suivi-ligne">🔒 <b>Retenue de garantie : ${euros(retenue)}</b> à récupérer à partir du ${dateFr(des)} (1 an après la réception des travaux).</p><button type="button" class="btn-secondaire" id="retenue-recuperee">✓ J'ai récupéré la retenue</button>`,
+    );
+  }
+  zone.innerHTML = morceaux.join("");
+  const b = $("#relancer-info");
+  if (b) b.onclick = () => relancerFacture(d);
+  const rr = $("#retenue-recuperee");
+  if (rr)
+    rr.onclick = async () => {
+      const p = await demanderPaiement(d, { montant: retenue, titre: `🔓 Retenue de garantie – facture ${d.numero}` });
+      if (!p) return;
+      const { error } = await sb.from("paiements").insert({ document_id: d.id, ...p });
+      if (error) return erreur("Paiement non enregistré.", error);
+      notifier("Retenue de garantie enregistrée 🔓");
+      rendreDocument();
+    };
+}
+
+// Les 3 niveaux de relance : rappel aimable, relance ferme, mise en demeure. Texte prêt, modifiable avant l'envoi.
+function texteRelance(d, niveau, reste) {
+  const e = profil.infos;
+  const v = d.contenu;
+  const pro = !estParticulier(v);
+  const montant = euros(reste);
+  const ref = `la facture n° ${d.numero} du ${dateFr(d.date_document)}`;
+  const retard = Math.max(0, Math.floor((Date.now() - new Date(echeanceDe(d))) / 864e5));
+  const reglement = e.iban ? `\n\nRèglement par virement : IBAN ${e.iban}` : "";
+  const signature = `\n\nCordialement,\n${e.nom || ""}${e.telephone ? `\n${e.telephone}` : ""}`;
+  if (niveau === 1)
+    return {
+      sujet: `Rappel – Facture n° ${d.numero}`,
+      texte: `Bonjour,\n\nSauf erreur de notre part, ${ref}, d'un montant de ${montant}, arrivée à échéance le ${dateFr(echeanceDe(d))}, n'a pas encore été réglée.\n\nPourriez-vous procéder au règlement dès que possible ? Vous trouverez la facture en pièce jointe.${reglement}\n\nSi le paiement a été fait entre-temps, merci de ne pas tenir compte de ce message.${signature}`,
+    };
+  if (niveau === 2)
+    return {
+      sujet: `Relance – Facture n° ${d.numero} impayée`,
+      texte: `Bonjour,\n\nMalgré notre précédent rappel, ${ref}, d'un montant de ${montant}, reste impayée à ce jour (${retard} jour${retard > 1 ? "s" : ""} de retard).\n\nMerci de bien vouloir la régler sous 8 jours. Pour rappel, tout retard de paiement entraîne les pénalités prévues sur la facture${pro ? ", ainsi qu'une indemnité forfaitaire de 40 € pour frais de recouvrement (art. L441-10 du Code de commerce)" : ""}.${reglement}${signature}`,
+    };
+  return {
+    sujet: `Mise en demeure de payer – Facture n° ${d.numero}`,
+    texte: `Madame, Monsieur,\n\nMalgré nos relances, ${ref} demeure impayée.\n\nPar la présente, nous vous mettons en demeure de nous régler la somme de ${montant} dans un délai de 8 jours à compter de la réception de ce courrier.\n\nÀ défaut de paiement dans ce délai, nous engagerons sans nouvel avis une procédure de recouvrement (injonction de payer), avec application des pénalités de retard prévues${pro ? " et de l'indemnité forfaitaire de 40 € pour frais de recouvrement" : ""}.${reglement}\n\nVeuillez agréer, Madame, Monsieur, nos salutations distinguées.\n${e.nom || ""}${e.telephone ? `\n${e.telephone}` : ""}`,
+  };
+}
+
+async function relancerFacture(d) {
+  if (!profilPret()) return;
+  const [rel, pai] = await Promise.all([
+    sb.from("envois_documents").select("*").eq("document_id", d.id).limit(50),
+    sb.from("paiements").select("montant").eq("document_id", d.id),
+  ]);
+  const deja = (rel.data ?? []).filter((x) => x.nature === "relance").length;
+  const reste = Math.max(0, Math.round((montantDoc(d) - (pai.data ?? []).reduce((t, p) => t + Number(p.montant || 0), 0)) * 100) / 100) || montantDoc(d);
+  let niveau = Math.min(3, deja + 1);
+  const fond = document.createElement("div");
+  fond.className = "dialogue-fond";
+  fond.innerHTML = `<form class="dialogue fiche-client dialogue-relance">
+    <h3>📨 Relancer ${esc(d.contenu.client_nom || "le client")}</h3>
+    <p class="aide">Reste à payer : <b>${euros(reste)}</b>${deja ? ` · ${deja} relance${deja > 1 ? "s" : ""} déjà envoyée${deja > 1 ? "s" : ""}` : ""}. Relis le message, puis envoie : la facture part en pièce jointe.</p>
+    <div class="niveaux-relance">${[
+      [1, "Rappel aimable"],
+      [2, "Relance ferme"],
+      [3, "Mise en demeure"],
+    ]
+      .map(([n, t]) => `<button type="button" data-niveau="${n}">${t}</button>`)
+      .join("")}</div>
+    <p class="aide" id="conseil-relance" hidden>💡 Une mise en demeure a plus de poids envoyée aussi en <b>lettre recommandée avec accusé de réception</b> (garde une copie).</p>
+    <label>À <input name="email" type="email" required maxlength="200" value="${esc(d.contenu.client_email || "")}" placeholder="e-mail du client"></label>
+    <label>Objet <input name="sujet" required maxlength="200"></label>
+    <label>Message <textarea name="texte" rows="10" required maxlength="5000"></textarea></label>
+    <label class="case-accord"><input type="checkbox" name="copie" checked> M'envoyer une copie</label>
+    <div class="dialogue-actions"><button type="button" class="annuler">Annuler</button><button class="valider btn-principal">Envoyer la relance</button></div>
+  </form>`;
+  const form = fond.querySelector("form");
+  const choisir = (n) => {
+    niveau = n;
+    const t = texteRelance(d, n, reste);
+    form.sujet.value = t.sujet;
+    form.texte.value = t.texte;
+    for (const b of fond.querySelectorAll("[data-niveau]")) b.classList.toggle("choisi", Number(b.dataset.niveau) === n);
+    fond.querySelector("#conseil-relance").hidden = n !== 3;
+  };
+  for (const b of fond.querySelectorAll("[data-niveau]")) b.onclick = () => choisir(Number(b.dataset.niveau));
+  choisir(niveau);
+  fond.querySelector(".annuler").onclick = () => fond.remove();
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const email = form.email.value.trim();
+    if (!emailValide(email)) return notifier("Adresse e-mail incorrecte.", "erreur");
+    const bouton = form.querySelector(".valider");
+    bouton.disabled = true;
+    bouton.textContent = "Envoi…";
+    try {
+      const pdf = await pdfDocument(d);
+      const message = { destinataires: [email], sujet: form.sujet.value.trim(), texte: form.texte.value, pdf, titre: titreFichier(d), copie: form.copie.checked, entreprise_nom: profil.infos.nom || "" };
+      let moyen = "email";
+      let envoi = plateforme.envoiDirect ? await plateforme.envoyerEmail(message, await jetonAcces()) : false;
+      if (!envoi) {
+        moyen = "partage";
+        envoi = await plateforme.partager({ ...message, notifier });
+      }
+      if (!envoi) return;
+      fond.remove();
+      const ligne = { document_id: d.id, destinataires: [email], moyen, nature: "relance", niveau };
+      const { error } = await sb.from("envois_documents").insert(ligne);
+      if (error) await sb.from("envois_documents").insert({ document_id: d.id, destinataires: [email], moyen });
+      notifier(`Relance envoyée à ${email} ✓`);
+      if (docCourant?.id === d.id) {
+        rendreDocument();
+        afficherHistoriqueEnvois(d);
+      }
+    } catch (err) {
+      erreur(err.message || "La relance n'a pas pu partir.", err);
+    } finally {
+      bouton.disabled = false;
+      bouton.textContent = "Envoyer la relance";
+    }
+  };
+  document.body.appendChild(fond);
+}
+$("#relancer").onclick = () => relancerFacture(docCourant);
+
 // --- Historique d'envoi : à qui, quand et comment chaque devis / facture est parti ---
 async function noterEnvoi(d, destinataires, moyen) {
   const { error } = await sb.from("envois_documents").insert({ document_id: d.id, destinataires: destinataires.slice(0, 20), moyen });
@@ -5347,7 +5533,7 @@ async function noterEnvoi(d, destinataires, moyen) {
 async function afficherHistoriqueEnvois(d) {
   const zone = $("#historique-envois");
   const [envois, paiements] = await Promise.all([
-    sb.from("envois_documents").select("destinataires, moyen, created_at").eq("document_id", d.id).order("created_at", { ascending: false }).limit(20),
+    sb.from("envois_documents").select("*").eq("document_id", d.id).order("created_at", { ascending: false }).limit(20),
     d.type === "facture" ? sb.from("paiements").select("montant, date_paiement, mode").eq("document_id", d.id).order("date_paiement") : { data: [] },
   ]);
   if (docCourant?.id !== d.id) return;
@@ -5362,6 +5548,7 @@ async function afficherHistoriqueEnvois(d) {
     .map((x) => {
       const quand = `${dateFr(x.created_at)} à ${heureFr(x.created_at)}`;
       const qui = x.destinataires.length ? esc(x.destinataires.join(", ")) : "";
+      if (x.nature === "relance") return `<li>📨 ${["", "Rappel", "Relance", "Mise en demeure"][x.niveau ?? 1] ?? "Relance"} ${x.moyen === "email" ? "envoyé par e-mail" : "partagé"} le ${quand}${qui ? ` à <b>${qui}</b>` : ""}</li>`;
       return x.moyen === "email"
         ? `<li>✉️ Envoyé par e-mail le ${quand}${qui ? ` à <b>${qui}</b>` : ""}</li>`
         : `<li>📤 Partagé depuis le téléphone (Gmail, WhatsApp…) le ${quand}${qui ? ` · adresse copiée : <b>${qui}</b>` : ""}</li>`;
@@ -5499,14 +5686,14 @@ $("#emettre").onclick = async () => {
 
 // Paiement d'une facture : date, mode et montant, enregistrés pour toujours (journal infalsifiable).
 const MODES_PAIEMENT = { virement: "Virement", cheque: "Chèque", especes: "Espèces", carte: "Carte bancaire", autre: "Autre" };
-function demanderPaiement(d) {
+function demanderPaiement(d, { montant = montantDoc(d), titre = `💶 Paiement de la facture ${d.numero}` } = {}) {
   return new Promise((resolve) => {
     const fond = document.createElement("div");
     fond.className = "dialogue-fond";
     const aujourd = new Date();
     const iso = `${aujourd.getFullYear()}-${String(aujourd.getMonth() + 1).padStart(2, "0")}-${String(aujourd.getDate()).padStart(2, "0")}`;
-    fond.innerHTML = `<form class="dialogue fiche-client"><h3>💶 Paiement de la facture ${esc(d.numero)}</h3>
-      <label>Montant reçu (€ TTC) <input name="montant" inputmode="decimal" required value="${nombre(montantDoc(d))}"></label>
+    fond.innerHTML = `<form class="dialogue fiche-client"><h3>${esc(titre)}</h3>
+      <label>Montant reçu (€ TTC) <input name="montant" inputmode="decimal" required value="${nombre(montant)}"></label>
       <label>Date du paiement <input name="date" type="date" required value="${iso}" max="${iso}"></label>
       <label>Mode de paiement <select name="mode">${Object.entries(MODES_PAIEMENT).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
       <p class="aide">Une fois enregistré, un paiement ne peut plus être modifié (obligation légale). En cas d'erreur, on fait un avoir.</p>
@@ -5705,7 +5892,7 @@ async function creerFactureAcompte(devis) {
   }
   const ventilation = ventilationTva(c).filter((v) => Number(v.base_ht));
   const plusieurs = ventilation.length > 1;
-  const { suivi, signature_client, hors_etablissement, date_debut, hypotheses, sections, ...base } = structuredClone(c);
+  const { suivi, signature_client, hors_etablissement, date_debut, hypotheses, sections, retenue_garantie, ...base } = structuredClone(c);
   const contenu = calculerTotaux({
     ...base,
     hypotheses: [],
@@ -5738,7 +5925,7 @@ $("#facture-acompte").onclick = () => creerFactureAcompte(docCourant);
 $("#faire-avoir").onclick = async () => {
   const f = docCourant;
   if (!(await demander(`Faire un avoir qui annule la facture ${f.numero} (${euros(montantDoc(f))}) ? Tu pourras le vérifier avant de l'émettre.`, { ok: "Faire l'avoir" }))) return;
-  const { suivi, date_travaux, hypotheses, ...base } = structuredClone(f.contenu);
+  const { suivi, date_travaux, hypotheses, retenue_garantie, ...base } = structuredClone(f.contenu);
   const contenu = calculerTotaux({
     ...base,
     hypotheses: [],
